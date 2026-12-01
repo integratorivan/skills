@@ -8,7 +8,7 @@
 
 | Скилл | Что делает |
 | --- | --- |
-| [`pr-before-after`](skills/pr-before-after/SKILL.md) | Оформляет pull/merge request с визуальными доказательствами: скриншоты «Было → Стало» с метками, автоматическая обводка изменений, чёткие GIF сценариев, диаграммы «было / стало» любого типа (flowchart, sequence, классы, ER, состояния и др.) через [pele](https://pele.run) вместо нативного Mermaid, публикация медиа со ссылками по SHA. |
+| [`pr-before-after`](skills/pr-before-after/SKILL.md) | Оформляет pull/merge request с визуальными доказательствами: скриншоты «Было → Стало» с метками, обводка изменений с учётом сдвига строк, чёткие GIF сценариев с листом кадров, диаграммы «было / стало» любого типа через [pele](https://pele.run), снимки окон десктоп-приложений, вход и две копии приложения рядом, публикация медиа со ссылками по SHA и создание PR/MR. [История версий](skills/pr-before-after/CHANGELOG.md). |
 
 ## Установка
 
@@ -66,6 +66,7 @@ done
 | Chromium или Google Chrome | браузер для Playwright | если браузер нужной версии Playwright не скачан, скрипты сами запускают установленный Google Chrome; иначе `npx playwright install chromium` |
 | ffmpeg | GIF, MP4, сжатие PNG | `brew install ffmpeg` |
 | `gh` / `glab` | создание и обновление PR/MR | `brew install gh glab`, затем `gh auth login` / `glab auth login` |
+| macOS Screen Recording | `window.mjs` (окна десктоп-приложений) | System Settings → Privacy & Security → Screen Recording для терминала |
 
 Рендерер диаграмм [pele](https://pele.run) (синтаксис Mermaid) берётся из проекта, если он там есть, иначе скачивается один раз в `~/.cache/pr-before-after` при первом запуске `diagram.mjs`.
 

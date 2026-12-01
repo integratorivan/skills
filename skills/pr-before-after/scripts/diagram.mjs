@@ -28,13 +28,21 @@
 //   --lang ru|en                       panel names, legend, counters (use the PR language)
 //   --max-width 1680                   widest card before auto switches to stack
 //   --svg                              also save each panel as a self-contained .svg next to the PNG
+//   --quiet                            print only the output paths (for programs that call this script)
+//   --json                             print one JSON line: { files, types, layout, summary }
+// With --theme both it prints a <picture> snippet with repo paths; publish.mjs turns them into SHA links.
+// Stable path for other tools: ~/.claude/skills/pr-before-after/scripts/diagram.mjs (or the skill repo).
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { CACHE_DIR, launchBrowser, parseArgs } from './lib.mjs';
 
 const PELE_VERSION = '1.13.0';
-const args = parseArgs(process.argv.slice(2));
+const args = parseArgs(process.argv.slice(2), {
+  options: ['before', 'after', 'md', 'src', 'out', 'layout', 'theme', 'title', 'lang', 'max-width'],
+  flags: ['svg', 'quiet', 'json'],
+});
 const sources = readSources();
 if (!args.out || !sources.length) {
   console.error('Нужны --out и одно из: --before + --after, --md, --src. Подробности в начале файла.');
@@ -49,6 +57,8 @@ const themes = args.theme === 'both' ? ['light', 'dark'] : [args.theme === 'dark
 const pelePath = await peleBundle();
 
 const browser = await launchBrowser();
+const written = [];
+let last = null;
 try {
   for (const theme of themes) {
     const page = await browser.newPage({ deviceScaleFactor: 2, viewport: { width: 2400, height: 1200 } });
@@ -76,18 +86,33 @@ try {
     mkdirSync(dirname(resolve(out)), { recursive: true });
     await page.locator('#card').screenshot({ path: out, omitBackground: true });
     if (args.svg) result.svgs.forEach((svg, i) => writeFileSync(out.replace(/\.png$/i, `-${i + 1}.svg`), svg));
-    console.log(`${resolve(out)}  (${result.types.join(' → ')}, ${result.layout}, ${result.summary})`);
+    written.push(resolve(out));
+    last = result;
+    if (args.quiet) console.log(resolve(out));
+    else if (!args.json) console.log(`${resolve(out)}  (${[result.types.join(' → '), result.layout, result.summary].filter(Boolean).join(', ')})`);
     await page.close();
   }
-  if (themes.length > 1 && !process.exitCode) {
-    const light = args.out.replace(/^.*\//, '');
+  if (args.json && last) console.log(JSON.stringify({ files: written, types: last.types, layout: last.layout, summary: last.summary }));
+  if (themes.length > 1 && !process.exitCode && !args.quiet && !args.json) {
+    // Repo-relative paths, as in the PR template: publish.mjs rewrites them to links pinned to the commit.
+    const light = repoPath(written[0]);
+    const dark = repoPath(written[1]);
     console.log(
-      `\nДля GitHub:\n<picture>\n  <source media="(prefers-color-scheme: dark)" srcset="<base>/${light.replace(/\.png$/i, '-dark.png')}?raw=true">\n` +
-        `  <img alt="…" src="<base>/${light}?raw=true">\n</picture>`,
+      `\nВ описание PR (GitHub; GitLab <picture> не понимает — там только <img> светлой версии):\n<picture>\n  <source media="(prefers-color-scheme: dark)" srcset="${dark}">\n` +
+        `  <img alt="…" src="${light}">\n</picture>`,
     );
   }
 } finally {
   await browser.close();
+}
+
+function repoPath(file) {
+  try {
+    const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    return relative(root, file);
+  } catch {
+    return relative(process.cwd(), file);
+  }
 }
 
 function readSources() {
@@ -482,6 +507,7 @@ async function renderCard({ sources, layout, theme, lang, title, maxWidth }) {
     svg.style.background = T.panel;
     return svg.outerHTML;
   });
-  const summary = panels.map((p) => `${p.name || 'diagram'}: ${p.stats.map((s) => s[1]).join(', ') || '—'}`).join(' | ');
+  // Only panels with diff counters say something; a single diagram has none.
+  const summary = panels.filter((p) => p.stats.length).map((p) => `${p.name ? `${p.name}: ` : ''}${p.stats.map((s) => s[1]).join(', ')}`).join(' | ');
   return { layout: mode, svgs, summary, types: models.map((m) => m.type) };
 }

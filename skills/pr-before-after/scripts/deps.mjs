@@ -15,7 +15,10 @@ import { execFileSync } from 'node:child_process';
 import { dirname, join, normalize } from 'node:path/posix';
 import { parseArgs } from './lib.mjs';
 
-const args = parseArgs(process.argv.slice(2));
+const args = parseArgs(process.argv.slice(2), {
+  options: ['base', 'head', 'files', 'level', 'max-nodes', 'direction', 'lang'],
+  flags: ['importers', 'externals'],
+});
 const base = args.base ?? 'origin/main';
 const head = args.head ?? 'HEAD';
 const level = args.level === 'dir' ? 'dir' : 'file';

@@ -169,9 +169,9 @@ function push() {
   }
   const lines = readFileSync(log, 'utf8').trimEnd().split('\n');
   const key = lines.filter((l) => /not ok|✗|✘|FAIL|Error|error:|required|EADDRINUSE|rejected|denied|hook/i.test(l)).slice(-8);
-  const hints = ['Последние строки:', ...lines.slice(-20).map((l) => `  ${l.slice(0, 200)}`)];
-  if (key.length) hints.unshift('Строки с ошибками:', ...key.map((l) => `  ${l.slice(0, 200)}`), '');
-  hints.push('');
+  // Order matters for agents reading `| tail -N`: log tail first, then the error lines, advice, and the cause last.
+  const hints = ['Последние строки лога:', ...lines.slice(-12).map((l) => `  ${l.slice(0, 200)}`), ''];
+  if (key.length) hints.push('Строки с ошибками:', ...key.map((l) => `  ${l.slice(0, 200)}`), '');
   if (lines.some((l) => /non-fast-forward|fetch first|stale info/i.test(l))) {
     hints.push('Ветка на remote ушла вперёд или ты переписал историю: после rebase/amend добавь --force-with-lease, иначе сначала git pull.');
   } else {

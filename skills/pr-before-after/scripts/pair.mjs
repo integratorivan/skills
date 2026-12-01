@@ -191,20 +191,29 @@ async function renderPair({ rows, scale, lang, title, layout, diff, crop, maxWid
           ins = [];
           return;
         }
+        // Rows replaced in place are compared pixel by pixel (precise outlines). When the counts differ
+        // (a toolbar row changed AND a banner was inserted right under it), pair the rows from the start
+        // or from the end, whichever leaves fewer differing pixels; the unpaired rest is inserted/removed
+        // content.
         const k = Math.min(dels.length, ins.length);
-        // Replaced rows of the same count: compare pixel by pixel (precise outlines).
-        for (let t = 0; t < k && dels.length === ins.length; t++) {
-          for (let x = 0, ib = dels[t] * w * 4, ia = ins[t] * w * 4; x < w; x++, ib += 4, ia += 4) {
+        const cost = (db, da) => {
+          let n = 0;
+          for (let t = 0; t < k; t++) {
+            for (let x = 0, ib = dels[db + t] * w * 4, ia = ins[da + t] * w * 4; x < w; x += 2, ib += 8, ia += 8) if (differs(pb, ib, pa, ia)) n++;
+          }
+          return n;
+        };
+        const [db, da] = k && dels.length !== ins.length && cost(dels.length - k, ins.length - k) < cost(0, 0) ? [dels.length - k, ins.length - k] : [0, 0];
+        for (let t = 0; t < k; t++) {
+          for (let x = 0, ib = dels[db + t] * w * 4, ia = ins[da + t] * w * 4; x < w; x++, ib += 4, ia += 4) {
             if (differs(pb, ib, pa, ia)) {
-              hit(gb, x, dels[t]);
-              hit(ga, x, ins[t]);
+              hit(gb, x, dels[db + t]);
+              hit(ga, x, ins[da + t]);
             }
           }
         }
-        if (dels.length !== ins.length) {
-          for (const y of dels) content(pb, gb, y, bgB);
-          for (const y of ins) content(pa, ga, y, bgA);
-        }
+        dels.forEach((y, t) => (t < db || t >= db + k) && content(pb, gb, y, bgB));
+        ins.forEach((y, t) => (t < da || t >= da + k) && content(pa, ga, y, bgA));
         dels = [];
         ins = [];
       };

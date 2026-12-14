@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Combine "before" and "after" shots into one card for the PR, in the same style as diagram.mjs.
 //
-//   node pair.mjs --before 01-list-before.png --after 01-list-after.png --out docs/pr/<slug>/01-list.png --diff
+//   node pair.mjs --before 01-list-before.png --after 01-list-after.png --out docs/pr/<slug>/01-list.png
 //
 // Several states in one card (hover, open menu, error…): repeat --before/--after, one --row title each.
 //   node pair.mjs --row "Обычное" --before a1.png --after b1.png --row "Наведение" --before a2.png --after b2.png --out …
@@ -10,41 +10,62 @@
 // crops become unreadable. The card picks the layout itself — side by side only when each shot is
 // narrow enough to stay readable (≤ 520 CSS px), otherwise stacked at full width.
 //
-// --diff finds what changed and outlines it: red dashed on "before" (removed or changed), green on
-// "after" (added or changed). Rows of the two shots are aligned first, like lines in a text diff, so
-// an inserted list item is one green box and the rows it pushed down are NOT reported as changes.
-// Use it on shots WITHOUT --mark (marks differ between shots and would show up as changes). Shots of
-// different width (different viewport, --text cards without --min-width) cannot be compared and get
-// a warning; if more than half of the picture differs, outlines are skipped with a warning.
-//
+// --focus-before x,y,w,h and/or --focus-after x,y,w,h: one verified target per side,
+// in CSS px relative to the original shot, before --crop. Omit a side for additions/removals.
+// --diff is optional for clean shots WITHOUT marks. Ambiguous regions require explicit focus.
+// Use neither when the change is already obvious.
 // Options: --title "Список статей"  --lang ru|en  --layout auto|side|stack  --scale 2 (pixel ratio of the shots)
 //          --caption-before "…" --caption-after "…" (short note under each panel)
 //          --crop x,y,w,h      the same crop for every shot, in CSS px (shot pixels / --scale)
 //          --max-width 1000    scale wider shots down to this many CSS px. Off by default: a mild downscale of flat UI
 //                              makes the PNG heavier (resampling adds colours); 1000 or less helps heavy photo-like cards.
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { launchBrowser, parseArgs, runMain } from './lib.mjs';
 
-const args = parseArgs(process.argv.slice(2), {
-  options: ['out', 'title', 'lang', 'layout', 'scale', 'caption-before', 'caption-after', 'crop', 'max-width'],
-  flags: ['diff'],
-  repeatable: ['before', 'after', 'row'],
-});
+const entry = process.argv[1];
+if (entry && !entry.startsWith('-') && realpathSync(entry) === fileURLToPath(import.meta.url)) {
+  runMain(main);
+}
 
-runMain(async () => {
+function rect(value, key) {
+  if (value === undefined) return null;
+  const parts = String(value).split(',');
+  const [x, y, w, h] = parts.map(Number);
+  if (parts.length !== 4 || parts.some(v => !v.trim() || !Number.isFinite(Number(v))) || x < 0 || y < 0 || w <= 0 || h <= 0) {
+    throw new Error(`--${key}: нужны x,y,w,h в CSS px с положительными размерами.`);
+  }
+  return [x, y, w, h];
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2), {
+    options: ['out', 'title', 'lang', 'layout', 'scale', 'caption-before', 'caption-after', 'crop', 'max-width'],
+    flags: ['diff'],
+    repeatable: ['before', 'after', 'row', 'focus-before', 'focus-after'],
+  });
   const befores = args.before ?? [];
   const afters = args.after ?? [];
   if (!befores.length || befores.length !== afters.length || typeof args.out !== 'string') {
     throw new Error('Нужны --out и пары --before/--after (поровну). Подробности в начале файла.');
   }
-  const crop = typeof args.crop === 'string' ? args.crop.split(',').map(Number) : null;
-  if (crop && (crop.length !== 4 || crop.some((n) => !Number.isFinite(n)))) throw new Error(`--crop "${args.crop}": нужен формат x,y,w,h в CSS px`);
+  const crop = rect(args.crop, 'crop');
   const scale = Number(args.scale ?? 2);
+  if (!Number.isFinite(scale) || scale <= 0) throw new Error('Нужен положительный --scale.');
+  const focus = {};
+  for (const side of ['before', 'after']) {
+    const key = 'focus-' + side;
+    if (!args[key]) continue;
+    if (args.diff || befores.length !== 1 || args[key].length !== 1) {
+      throw new Error('Для --focus нужна одна пара без --diff, по одной цели на сторону.');
+    }
+    focus[side] = rect(args[key][0], key);
+  }
   const dataUrl = (file) => `data:image/png;base64,${readFileSync(file).toString('base64')}`;
   const browser = await launchBrowser();
   try {
-    const page = await browser.newPage({ deviceScaleFactor: scale, viewport: { width: 2400, height: 1200 } });
+    const page = await browser.newPage({ deviceScaleFactor: Math.max(2, scale), viewport: { width: 2400, height: 1200 } });
     await page.setContent('<!doctype html><meta charset="utf-8"><body></body>');
     const result = await page.evaluate(renderPair, {
       rows: befores.map((b, i) => ({ before: dataUrl(b), after: dataUrl(afters[i]), title: typeof args.row?.[i] === 'string' ? args.row[i] : '' })),
@@ -53,6 +74,7 @@ runMain(async () => {
       title: typeof args.title === 'string' ? args.title : '',
       layout: args.layout ?? 'auto',
       diff: Boolean(args.diff),
+      focus,
       crop,
       maxWidth: Number(args['max-width'] ?? 0) || Infinity,
       captions: [args['caption-before'], args['caption-after']].map((c) => (typeof c === 'string' ? c : '')),
@@ -68,12 +90,20 @@ runMain(async () => {
   } finally {
     await browser.close();
   }
-});
+}
 
-async function renderPair({ rows, scale, lang, title, layout, diff, crop, maxWidth, captions }) {
-  const L = lang === 'en'
-    ? { before: 'Before', after: 'After', changed: (n) => `${n} change${n === 1 ? '' : 's'} outlined` }
-    : { before: 'Было', after: 'Стало', changed: (n) => `изменений обведено: ${n}` };
+export async function renderPair({ rows, scale, lang, title, layout, diff, focus = {}, crop, maxWidth, captions }) {
+  const L = lang === 'en' ? { before: 'Before', after: 'After' } : { before: 'Было', after: 'Стало' };
+  const target = (img, side) => {
+    if (!focus[side]) return [];
+    const [left, top, w, h] = focus[side];
+    const x = left - Math.round((crop?.[0] ?? 0) * scale) / scale;
+    const y = top - Math.round((crop?.[1] ?? 0) * scale) / scale;
+    if (x < 0 || y < 0 || (x + w) * scale > img.naturalWidth || (y + h) * scale > img.naturalHeight) {
+      throw new Error(`--focus-${side} выходит за кадр. Проверь исходные CSS-координаты, --scale и --crop.`);
+    }
+    return [{ x, y, w, h }];
+  };
   const T = {
     page: '#ffffff', panel: '#f6f8fa', border: '#d1d9e0', text: '#1f2328', muted: '#59636e',
     added: '#1a7f37', removed: '#cf222e',
@@ -88,6 +118,7 @@ async function renderPair({ rows, scale, lang, title, layout, diff, crop, maxWid
   const cropped = async (img) => {
     if (!crop) return img;
     const [x, y, w, h] = crop.map((n) => Math.round(n * scale));
+    if (x >= img.naturalWidth || y >= img.naturalHeight || !w || !h) throw new Error('Пустой --crop.');
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.min(w, img.naturalWidth - x));
     canvas.height = Math.max(1, Math.min(h, img.naturalHeight - y));
@@ -110,9 +141,11 @@ async function renderPair({ rows, scale, lang, title, layout, diff, crop, maxWid
   //   - aligned replaced rows, by the pixels that actually differ.
   const computeDiff = (b, a, warnings, label) => {
     const w = Math.max(b.naturalWidth, a.naturalWidth);
-    if (Math.abs(b.naturalWidth - a.naturalWidth) > 2 * scale) {
-      warnings.push(`${label}кадры разной ширины (${b.naturalWidth} и ${a.naturalWidth} px). Если блок стал шире из-за самого изменения — всё в порядке. Иначе сними с одинаковым --viewport/--clip, а карточки --text — с одинаковым --min-width.`);
-    }
+    const skip = reason => {
+      warnings.push(`${label}${reason}. Обводка пропущена. Выбери цель через --focus-before / --focus-after или --mark.`);
+      return { before: [], after: [], shifted: 0 };
+    };
+    if (b.naturalWidth !== a.naturalWidth) return skip('Кадры разной ширины');
     const pb = pixels(b, w);
     const pa = pixels(a, w);
     const hb = b.naturalHeight;
@@ -228,15 +261,7 @@ async function renderPair({ rows, scale, lang, title, layout, diff, crop, maxWid
       }
       flush(true);
     } else {
-      // Very tall shots: plain pixel comparison at the same coordinates.
-      for (let y = 0; y < Math.min(hb, ha); y++) {
-        for (let x = 0, i = y * w * 4; x < w; x++, i += 4) {
-          if (differs(pb, i, pa, i)) {
-            hit(gb, x, y);
-            hit(ga, x, y);
-          }
-        }
-      }
+      return skip('Слишком высокие кадры для выравнивания строк');
     }
 
     const toBoxes = (g) => {
@@ -271,11 +296,32 @@ async function renderPair({ rows, scale, lang, title, layout, diff, crop, maxWid
       return boxes.filter((box) => box.w * box.h >= 36);
     };
     const share = (g) => g.hot.reduce((s, v) => s + v, 0) / g.hot.length;
-    if (Math.max(share(gb), share(ga)) > 0.5) {
-      warnings.push(`${label}отличается больше половины кадра (другие данные, тема или масштаб): обводку не рисую. Проверь, что кадры сняты с одинаковыми параметрами.`);
-      return { before: [], after: [], shifted: 0 };
+    if (Math.max(share(gb), share(ga)) > 0.5) return skip('Изменилась большая часть кадра');
+
+    // One small, isolated region at most. A pixel diff cannot choose the subject of a review.
+    const candidates = (grid, height) => {
+      const width = w / scale;
+      return toBoxes(grid).filter(box => {
+        const nearSide = Math.min(box.x, width - box.x - box.w) <= 12;
+        const nearEnd = Math.min(box.y, height - box.y - box.h) <= 12;
+        const rail = (nearSide && box.w <= 10 && box.h >= 3 * box.w)
+          || (nearEnd && box.h <= 10 && box.w >= 3 * box.h);
+        return !rail;
+      });
+    };
+    const before = candidates(gb, hb / scale);
+    const after = candidates(ga, ha / scale);
+    const large = (boxes, height) => boxes.some(box => box.w * box.h * scale ** 2 > 0.25 * w * height);
+    if (before.length > 1 || after.length > 1 || large(before, hb) || large(after, ha)) {
+      return skip('Несколько областей или слишком широкая обводка');
     }
-    return { before: toBoxes(gb), after: toBoxes(ga), shifted };
+    const [first] = before;
+    const [last] = after;
+    if (first && last && (first.x + first.w <= last.x || last.x + last.w <= first.x
+      || first.y + first.h <= last.y || last.y + last.h <= first.y)) {
+      return skip('Области не совпадают после сдвига');
+    }
+    return { before, after, shifted };
   };
 
   const prepared = [];
@@ -290,12 +336,14 @@ async function renderPair({ rows, scale, lang, title, layout, diff, crop, maxWid
   let changes = 0;
   let shiftedRows = 0;
   for (const [index, row] of prepared.entries()) {
-    row.boxes = diff ? computeDiff(row.b, row.a, warnings, rows.length > 1 ? `Строка ${index + 1}: ` : '') : { before: [], after: [], shifted: 0 };
+    row.boxes = diff ? computeDiff(row.b, row.a, warnings, rows.length > 1 ? `Строка ${index + 1}: ` : '') : {
+      before: target(row.b, 'before'), after: target(row.a, 'after'), shifted: 0,
+    };
     changes += Math.max(row.boxes.before.length, row.boxes.after.length);
     shiftedRows += row.boxes.shifted;
   }
-  if (diff) notes.push(`изменений: ${changes}`);
-  if (diff && shiftedRows) notes.push(`сдвинутые строки не считаются изменениями (${Math.round(shiftedRows / scale)} px)`);
+  if (diff) notes.push(`выделено областей: ${changes}`);
+  if (diff && shiftedRows) notes.push('строки выровнены');
   if (widest > maxWidth) notes.push(`кадры уменьшены до ${maxWidth} px по ширине`);
 
   document.head.insertAdjacentHTML('beforeend', `<style>
@@ -314,9 +362,9 @@ async function renderPair({ rows, scale, lang, title, layout, diff, crop, maxWid
     .note { font-size: 12.5px; color: ${T.muted}; }
     .shot { position: relative; border-radius: 8px; overflow: hidden; box-shadow: 0 0 0 1px ${T.border}; line-height: 0; }
     .shot img { display: block; }
-    .box { position: absolute; border-radius: 6px; border: 2.5px dashed; box-sizing: border-box; }
-    .before .box { border-color: ${T.removed}; background: ${T.removed}0f; }
-    .after .box { border-color: ${T.added}; border-style: solid; background: ${T.added}12; }
+    .box { position: absolute; border-radius: 6px; border: 1.5px dashed; box-sizing: border-box; }
+    .before .box { border-color: ${T.removed}; }
+    .after .box { border-color: ${T.added}; border-style: solid; }
   </style>`);
   const card = document.createElement('div');
   card.id = 'card';
@@ -346,7 +394,7 @@ async function renderPair({ rows, scale, lang, title, layout, diff, crop, maxWid
       head.append(tag);
       const note = document.createElement('span');
       note.className = 'note';
-      note.textContent = caption || (cls === 'after' && boxes.length ? L.changed(boxes.length) : '');
+      note.textContent = caption;
       head.append(note);
       panel.append(head);
       const shot = document.createElement('div');
@@ -357,10 +405,14 @@ async function renderPair({ rows, scale, lang, title, layout, diff, crop, maxWid
       el.style.width = `${(img.naturalWidth / scale) * fit}px`;
       shot.append(el);
       for (const box of boxes) {
-        const pad = 3;
+        const pad = 4;
+        const left = Math.max(0, box.x * fit - pad);
+        const top = Math.max(0, box.y * fit - pad);
+        const right = Math.min(img.naturalWidth / scale * fit, (box.x + box.w) * fit + pad);
+        const bottom = Math.min(img.naturalHeight / scale * fit, (box.y + box.h) * fit + pad);
         const div = document.createElement('div');
         div.className = 'box';
-        Object.assign(div.style, { left: `${box.x * fit - pad}px`, top: `${box.y * fit - pad}px`, width: `${box.w * fit + pad * 2}px`, height: `${box.h * fit + pad * 2}px` });
+        Object.assign(div.style, { left: `${left}px`, top: `${top}px`, width: `${right - left}px`, height: `${bottom - top}px` });
         shot.append(div);
       }
       panel.append(shot);

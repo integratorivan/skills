@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Распределение замеров</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --ink: var(--foreground,light-dark(#19202b,#f0f3f8));
+  --paper: var(--background,light-dark(#fff,#101113));
+  --dim: color-mix(in srgb,var(--ink) 72%,var(--paper));
+  --rule: var(--border,color-mix(in srgb,var(--ink) 14%,var(--paper)));
+  --a: var(--chart-1,light-dark(#b85019,#f2824c));
+  --b: var(--chart-2,light-dark(#216ae0,#62aaff));
+}
+* { box-sizing:border-box }
+body { margin:0; color:var(--ink); font:14px/1.45 var(--font-sans,system-ui,sans-serif); font-variant-numeric:tabular-nums }
+nav,.legend { display:flex; flex-wrap:wrap; gap:6px 16px; margin:10px 0 }
+nav { border-bottom:1px solid var(--rule) }
+button { padding:5px 0; background:none; border:none; font:inherit; color:var(--dim); cursor:pointer }
+button[aria-pressed=true] { color:var(--ink); box-shadow:inset 0 -2px var(--ink); font-weight:600 }
+h2 { font-size:clamp(16px,2.4vw,19px); line-height:1.3; margin:16px 0 4px; letter-spacing:-.02em }
+p,footer { color:var(--dim); margin:4px 0 10px; font-size:13px }
+.legend { font-size:13px; color:var(--dim) }
+i { display:inline-block; width:11px; height:11px; margin-right:6px; border-radius:2px }
+svg { display:block; width:100%; height:214px; overflow:visible }
+text { font:12px var(--font-sans,system-ui,sans-serif); fill:var(--dim) }
+.row { display:grid; grid-template-columns:52px 1fr; align-items:center; gap:8px; margin:10px 0 }
+.strip { height:33px; display:flex; overflow:hidden; border-radius:3px }
+.strip span { display:grid; place-items:center; font-weight:600; font-size:12px; box-shadow:inset -1px 0 var(--paper) }
+footer { margin:16px 0 0; padding-top:9px; border-top:1px solid var(--rule); font-size:12px }
+@media print {
+  body { padding:20px; background:var(--paper); print-color-adjust:exact }
+  nav { display:none }
+  h2:first-of-type { margin-top:0 }
+}
+</style>
+<body>
+<nav aria-label="Сценарий"></nav>
+<main aria-live="polite">
+  <h2 id="headline"></h2>
+  <p id="context"></p>
+  <div id="legend" class="legend"></div>
+  <svg role="img" aria-label="Накопленная доля наблюдений по времени"></svg>
+  <h2>Как распределилось время</h2>
+  <div id="ranges" class="legend"></div>
+  <div id="bars"></div>
+  <p id="tail"></p>
+  <footer></footer>
+</main>
+<script type="application/json" id="pr-data">__PR_DATA__</script>
+<script>
+const $ = selector => document.querySelector(selector);
+const {unit, context, source, series} = JSON.parse($('#pr-data').textContent);
+const names = ['Было', 'Стало'];
+const colors = ['var(--a)', 'var(--b)'];
+const fmt = value => value.toLocaleString('ru-RU', {maximumFractionDigits: 4});
+function median(values) {
+  const mid = Math.floor(values.length / 2);
+  return values.length % 2 ? values[mid] : (values[mid-1] + values[mid]) / 2;
+}
+function legend(parent, labels, palette) {
+  parent.replaceChildren();
+  labels.forEach((text, i) => {
+    const item = document.createElement('span');
+    const swatch = document.createElement('i');
+    swatch.style.background = palette[i];
+    item.append(swatch, text);
+    parent.append(item);
+  });
+}
+function plot(samples) {
+  const svg = $('svg');
+  const width = svg.clientWidth;
+  if (!width) return;
+  svg.replaceChildren();
+  const element = (tag, attrs, value='') => {
+    const node = document.createElementNS(svg.namespaceURI, tag);
+    for (const [k,v] of Object.entries(attrs)) node.setAttribute(k,v);
+    node.textContent = value;
+    svg.append(node);
+  };
+  const max = Math.max(...samples.map(v => v.at(-1)));
+  const step = 10 ** Math.floor(Math.log10(max || 1)) / 2;
+  const limit = Math.ceil((max || 1) / step) * step;
+  const x = t => 42 + (width-78) * t / limit;
+  const y = fraction => 12 + 167 * (1-fraction);
+  for (const q of [0,.25,.5,.75,1]) {
+    element('line',{x1:x(0),x2:x(limit),y1:y(q),y2:y(q),stroke:'var(--rule)'});
+    element('text',{x:35,y:y(q)+4,'text-anchor':'end'},q*100+'%');
+    element('text',{x:x(q*limit),y:201,'text-anchor':'middle'},fmt(q*limit)+(q===1?' '+unit:''));
+  }
+  samples.forEach((values,i) => {
+    let path = 'M'+x(0)+' '+y(0);
+    values.forEach((v,j) => { path += 'H'+x(v)+'V'+y((j+1)/values.length) });
+    element('path',{d:path+'H'+x(limit),fill:'none',stroke:colors[i],'stroke-width':2.5,'stroke-dasharray':i?'none':'6 3'});
+    element('circle',{cx:x(median(values)),cy:y(.5),r:4,fill:colors[i],stroke:'var(--paper)'});
+  });
+}
+let selected = 0;
+function show(index) {
+  selected = index;
+  const {before,after,label,cuts} = series[index];
+  const samples = [before,after];
+  document.querySelectorAll('button').forEach((btn,i) => btn.setAttribute('aria-pressed',String(index===i)));
+  $('#headline').textContent = label+' · медиана '+samples.map(v=>fmt(median(v))).join(' → ')+' '+unit;
+  $('#context').textContent = context+'. Доля наблюдений, уложившихся в указанное время.';
+  legend($('#legend'),samples.map((v,i)=>names[i]+' · n = '+v.length),colors);
+  plot(samples);
+  const whole = [...before,...after,...cuts].every(Number.isInteger);
+  const ranges = cuts.map((v,i)=>{
+    if (!i) return '≤ '+fmt(v);
+    if (whole) return fmt(cuts[i-1]+1)+'–'+fmt(v);
+    return '('+fmt(cuts[i-1])+', '+fmt(v)+']';
+  });
+  ranges.push('> '+fmt(cuts.at(-1)));
+  const palette = ranges.map((_,i)=>'hsl(213 72% '+(28+60*i/cuts.length)+'%)');
+  legend($('#ranges'), ranges.map(r=>r+' '+unit),palette);
+  $('#bars').replaceChildren();
+  samples.forEach((values,i) => {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const track = document.createElement('div');
+    track.className = 'strip';
+    row.append(names[i],track);
+    ranges.forEach((name,j)=>{
+      const count = values.filter(v=>v>(cuts[j-1]??-Infinity) && v<=(cuts[j]??Infinity)).length;
+      if (!count) return;
+      const pct = 100*count/values.length;
+      const block = document.createElement('span');
+      block.style.width = pct+'%';
+      block.style.background = palette[j];
+      block.style.color = j/cuts.length<.5?'white':'#05172c';
+      block.title = name+' '+unit+' · '+count+' / '+values.length;
+      block.setAttribute('aria-label',block.title);
+      if (pct>= (innerWidth<460?19:10)) block.textContent = Math.round(pct)+'%';
+      track.append(block);
+    });
+    $('#bars').append(row);
+  });
+  const p95 = samples.map(v=>fmt(v[Math.ceil(.95*v.length)-1])+' '+unit);
+  $('#tail').textContent = '95-й процентиль · '+p95.join(' → ')+'.';
+  $('footer').textContent = source;
+}
+if (!series.length || !unit || !context || !source) throw Error('Нужны сценарии, единица, условия и источник');
+series.forEach(({label,before,after,cuts},i) => {
+  for (const list of [before,after,cuts]) {
+    if (!Array.isArray(list) || !list.length || list.some(x=>!Number.isFinite(x)||x<0)) throw Error('Ожидались измерения ≥ 0');
+  }
+  if (!label || cuts.length>4 || cuts.some((c,j)=>j && c<=cuts[j-1])) throw Error('Нужны название и 1–4 возрастающие границы');
+  for (const list of [before,after]) list.sort((a,b)=>a-b);
+  if (series.length>1) {
+    const btn = document.createElement('button');
+    btn.textContent = label;
+    btn.onclick = () => show(i);
+    $('nav').append(btn);
+  }
+});
+show(0);
+new ResizeObserver(()=> {
+  show(selected);
+}).observe($('svg'));
+</script>
+</body></html>

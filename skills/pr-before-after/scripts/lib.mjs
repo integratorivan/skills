@@ -478,6 +478,9 @@ export async function contentRect(locator, text = '') {
       }
       const at = full.toLowerCase().indexOf(text.toLowerCase());
       if (at === -1) return { error: `в "${el.textContent.trim().slice(0, 80)}" нет текста "${text}"` };
+      if (full.toLowerCase().indexOf(text.toLowerCase(), at + text.length) !== -1) {
+        return { error: 'подстрока встречается несколько раз, уточни селектор' };
+      }
       const locate = (offset) => {
         const hit = nodes.findLast((n) => n.start <= offset);
         return [hit.node, offset - hit.start];
@@ -507,6 +510,10 @@ export async function drawMarks(page, marks, bounds = null) {
   const items = [];
   for (const { selector, text, label } of marks) {
     const locator = await locate(page, selector);
+    const matches = toLocator(page, selector);
+    if (await matches.count() > 1 && await matches.locator('visible=true').count() !== 1) {
+      throw new Error(`Метка "${selector}": уточни селектор до одного видимого элемента.`);
+    }
     await locator.scrollIntoViewIfNeeded();
     const rect = await contentRect(locator, text);
     if (!rect || rect.error) throw new Error(`Метка "${selector}${text ? ` :: ${text}` : ''}": ${rect?.error ?? 'нет видимой области'}`);

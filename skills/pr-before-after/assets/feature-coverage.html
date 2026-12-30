@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ru" data-pending>
+<meta charset="utf-8">
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#122d3b;background:#fff;font:16px/1.38 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;letter-spacing:-.15px}
+main{border:1px solid #d5dfe6;border-radius:20px;padding:27px 28px;overflow-wrap:anywhere}
+header,.row,.line,.legend,.path,.group,.stats{display:flex;align-items:center}
+header,.row{justify-content:space-between}
+header{margin-bottom:13px;font-size:13px;font-weight:650;letter-spacing:1.28px;text-transform:uppercase;color:#466474}
+header span{font-size:13px;letter-spacing:0;font-weight:500;text-transform:none}
+h1{font-size:27px;font-weight:680;line-height:1.17;letter-spacing:-.72px;margin:0 0 17px}
+h2{font-size:17px;font-weight:650;margin:0 0 12px}
+h3{margin:0;font-size:16px;font-weight:630}
+p{margin:0}
+small,.note{font-size:14px;color:#516c7d}
+.section{border-top:1px solid #dbe4e9;padding-top:16px;margin-top:18px}
+.group{gap:5px;flex-wrap:wrap;margin:8px 0}
+.group h3{flex:0 0 138px}
+.item{border-radius:7px;display:inline-block;padding:6px 6px;background:#e2f5ee;color:#095c48;font-size:15px;line-height:1.15;font-weight:550}
+.item.fail{background:#ffebe1;color:#963519}
+.item.unknown{background:#eef1f6;color:#485f74}
+.heat{display:flex;gap:4px;margin:8px 0}
+.heat i{display:block;height:14px;flex:1;background:#17846a;border-radius:4px}
+.heat i.fail{background:#d9562c}
+.heat i.unknown{background:#a2aab9}
+.legend{gap:18px;flex-wrap:wrap;margin-bottom:19px;color:#486172;font-size:14px}
+.legend span{display:inline-flex;gap:6px;align-items:center}
+.dot{display:inline-block;width:10px;height:10px;border-radius:3px}
+.warn{background:#fff3ec;color:#853318;border-left:3px solid #d45e31;margin-top:18px;padding:12px 16px;border-radius:0 12px 12px 0}
+.warn h3{margin-bottom:4px}
+.keys{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
+.keys h3{margin-bottom:5px}
+.keys p{font-size:15px;color:#385463}
+.note{margin-top:12px;line-height:1.45}
+.stats{gap:12px;margin:5px 0 12px}
+.stat{flex:1;align-self:stretch;border-radius:10px;padding:12px;background:#eff4f7}
+.stat strong{display:block;font-size:28px;line-height:1.12;letter-spacing:-.65px}
+.stat span{font-size:14px;color:#365566}
+.barline{display:grid;grid-template-columns:1.1fr 1fr 1fr;gap:20px;margin-top:11px;align-items:center}
+.bar{display:flex;gap:10px;align-items:center}
+.bar b{flex:0 0 1.25em;text-align:right}
+.track{flex:1;background:#edf1f5;border-radius:4px;height:12px}
+.track i{display:block;height:100%;border-radius:4px}
+.path{gap:9px;margin:9px 0;flex-wrap:wrap}
+.path small{min-width:105px;font-weight:550}
+.path span{font-size:15px;padding:8px 12px;background:#eef3f8;color:#284760;border:1px solid #dae4ed;border-radius:9px;font-weight:560}
+.path span.repeated{background:#def6eb;color:#096450;border-color:#95d3bf}
+.path i{font-style:normal;color:#587181}
+</style>
+<body><main id="root"></main>
+<script type="application/json" id="pr-data">__PR_DATA__</script>
+<script>
+const data=JSON.parse(document.getElementById('pr-data').textContent)
+const esc=x=>String(x).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+const section=(title,body)=>'<div class="section"><h2>'+esc(title)+'</h2>'+body+'</div>'
+const head='<header>'+esc(data.label)+'<span>'+esc(data.source)+'</span></header><h1>'+esc(data.title)+'</h1>'
+const notes=data.notes?.map(x=>'<p class="note">'+esc(x)+'</p>').join('')||''
+const facts=data.facts?.length?'<div class="section keys">'+data.facts.map(([k,v])=>'<div><h3>'+esc(k)+'</h3><p>'+esc(v)+'</p></div>').join('')+'</div>':''
+let body=''
+if(data.groups){
+ const items=data.groups.flatMap(g=>g.items)
+ if(items.length===0||items.some(x=>!['pass','fail','unknown'].includes(x.state)))throw Error('Нужны статусы pass, fail или unknown')
+ const counts=state=>items.filter(x=>x.state===state).length
+ body+='<div class="row"><strong>От действия до результата</strong><strong>'+counts('pass')+' из '+items.length+'</strong></div>'
+ body+='<div class="heat">'+items.map(x=>'<i class="'+x.state+'"></i>').join('')+'</div>'
+ body+='<div class="legend">'+[['pass','Подтверждено','#17846a'],['fail','Ошибка','#d9562c'],['unknown','Не проверено','#a2aab9']].filter(([s])=>counts(s)).map(([s,k,c])=>'<span><i class="dot" style="background:'+c+'"></i>'+k+' · '+counts(s)+'</span>').join('')+'</div>'
+ body+=data.groups.map(g=>'<div class="group"><h3>'+esc(g.title)+'</h3>'+g.items.map(x=>'<span class="item '+x.state+'">'+(x.state==='fail'?'× ':x.state==='unknown'?'? ':'')+esc(x.label)+'</span>').join('')+'</div>').join('')
+}
+if(data.stats)body+='<div class="stats">'+data.stats.map(([name,value])=>'<div class="stat"><strong>'+esc(value)+'</strong><span>'+esc(name)+'</span></div>').join('')+'</div>'
+if(data.rows?.length){
+ const max=Math.max(1,...data.rows.flatMap(row=>row.slice(1)))
+ const bar=(n,color)=>'<div class="bar"><span class="track"><i style="background:'+color+';width:'+n/max*100+'%"></i></span><b>'+n+'</b></div>'
+ body+=section(data.chart,'<div class="barline"><small>Функция</small><small>Уникальные люди</small><small>Действия</small></div>'+data.rows.map(([label,people,count])=>'<div class="barline"><strong>'+esc(label)+'</strong>'+bar(people,'#2b65a0')+bar(count,'#168369')+'</div>').join(''))
+}
+if(data.paths)body+=section('Путь каждого участника',data.paths.map(([label,steps])=>'<div class="path"><small>'+esc(label)+'</small>'+steps.map((s,i)=>'<span class="'+(steps.indexOf(s)!==steps.lastIndexOf(s)?'repeated':'')+'">'+esc(s)+'</span>').join('<i>→</i>')+'</div>').join(''))
+if(data.alert)body+='<div class="warn"><h3>'+esc(data.alert[0])+'</h3>'+esc(data.alert[1])+'</div>'
+document.getElementById('root').innerHTML=head+body+facts+notes
+delete document.documentElement.dataset.pending
+</script></body></html>

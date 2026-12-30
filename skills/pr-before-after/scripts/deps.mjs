@@ -17,18 +17,20 @@ import { parseArgs } from './lib.mjs';
 
 const args = parseArgs(process.argv.slice(2), {
   options: ['base', 'head', 'files', 'level', 'max-nodes', 'direction', 'lang'],
-  flags: ['importers', 'externals'],
+  flags: ['importers', 'externals', 'json'],
 });
 const base = args.base ?? 'origin/main';
 const head = args.head ?? 'HEAD';
 const level = args.level === 'dir' ? 'dir' : 'file';
 const maxNodes = Number(args['max-nodes'] ?? 40);
 const direction = args.direction ?? 'LR';
-const headings = args.lang === 'ru' ? { before: 'Было', after: 'Стало' } : { before: 'Before', after: 'After' };
+const headings =
+  args.lang === 'ru' ? { before: 'Было', after: 'Стало' } : { before: 'Before', after: 'After' };
 const codeFile = /\.(m?[jt]sx?|cjs|vue|svelte|astro)$/;
 
 const git = (...params) => execFileSync('git', params, { encoding: 'utf8', maxBuffer: 1 << 28 });
-const treeOf = (ref) => new Set(git('ls-tree', '-r', '--name-only', ref).split('\n').filter(Boolean));
+const treeOf = (ref) =>
+  new Set(git('ls-tree', '-r', '--name-only', '-z', ref).split('\0').filter(Boolean));
 const read = (ref, path) => {
   try {
     return git('show', `${ref}:${path}`);
@@ -52,28 +54,63 @@ const id = idFactory();
 const removedEdges = new Set([...graphs.base].filter((e) => !graphs.head.has(e)));
 const addedEdges = new Set([...graphs.head].filter((e) => !graphs.base.has(e)));
 
-console.log(`### ${headings.before}\n`);
-// A module that exists on both sides is drawn on both, even without edges on one of them, so it
-// is not mistaken for a new or deleted one (diagram.mjs diffs the two diagrams by node id).
-const drawn = new Set([...graphs.base, ...graphs.head].flatMap((edge) => edge.split('\t')));
-const existsAt = (side, node) => {
-  if (node.startsWith('pkg:')) return false;
-  const tree = trees[side];
-  return level === 'dir' ? [...tree].some((f) => f.startsWith(`${node}/`) && dirname(f) === node) : tree.has(node);
-};
-const extra = (side) => [...drawn].filter((n) => existsAt(side, n));
-console.log(mermaid(graphs.base, (n) => !after.has(n) && !existsAt('head', n), removedEdges, 'removed', extra('base')));
-console.log(`\n### ${headings.after}\n`);
-console.log(mermaid(graphs.head, (n) => !before.has(n) && !existsAt('base', n), addedEdges, 'added', extra('head')));
-console.log(
-  `\n<!-- deps.mjs: ${scope.length} файлов в области, рёбер было ${graphs.base.size}, стало ${graphs.head.size}, ` +
-    `удалено ${removedEdges.size}, добавлено ${addedEdges.size} -->`,
-);
+if (args.json) {
+  const edges = (set) => [...set].map((edge) => edge.split('\t'));
+  console.log(
+    JSON.stringify({
+      scope,
+      before: edges(graphs.base),
+      after: edges(graphs.head),
+      removed: edges(removedEdges),
+      added: edges(addedEdges),
+    }),
+  );
+  process.exitCode = 0;
+} else {
+  console.log(`### ${headings.before}\n`);
+  // A module that exists on both sides is drawn on both, even without edges on one of them, so it
+  // is not mistaken for a new or deleted one (diagram.mjs diffs the two diagrams by node id).
+  const drawn = new Set([...graphs.base, ...graphs.head].flatMap((edge) => edge.split('\t')));
+  const existsAt = (side, node) => {
+    if (node.startsWith('pkg:')) return false;
+    const tree = trees[side];
+    return level === 'dir'
+      ? [...tree].some((f) => f.startsWith(`${node}/`) && dirname(f) === node)
+      : tree.has(node);
+  };
+  const extra = (side) => [...drawn].filter((n) => existsAt(side, n));
+  console.log(
+    mermaid(
+      graphs.base,
+      (n) => !after.has(n) && !existsAt('head', n),
+      removedEdges,
+      'removed',
+      extra('base'),
+    ),
+  );
+  console.log(`\n### ${headings.after}\n`);
+  console.log(
+    mermaid(
+      graphs.head,
+      (n) => !before.has(n) && !existsAt('base', n),
+      addedEdges,
+      'added',
+      extra('head'),
+    ),
+  );
+  console.log(
+    `\n<!-- deps.mjs: ${scope.length} файлов в области, рёбер было ${graphs.base.size}, стало ${graphs.head.size}, ` +
+      `удалено ${removedEdges.size}, добавлено ${addedEdges.size} -->`,
+  );
+}
 
 function scopeFiles() {
-  const files = typeof args.files === 'string'
-    ? [...new Set([...trees.base, ...trees.head])].filter((f) => matchesPathspec(f, args.files.split(/\s+/)))
-    : git('diff', '--name-only', `${base}...${head}`).split('\n');
+  const files =
+    typeof args.files === 'string'
+      ? [...new Set([...trees.base, ...trees.head])].filter((f) =>
+          matchesPathspec(f, args.files.split(/\s+/)),
+        )
+      : git('diff', '--no-renames', '--name-only', '-z', `${base}...${head}`, '--').split('\0');
   return files.filter((f) => codeFile.test(f));
 }
 
@@ -105,15 +142,20 @@ function edgesAt(side, ref) {
 
 function importsOf(ref, tree, file) {
   const source = read(ref, file);
-  const specs = [...source.matchAll(/(?:import|export)\s[^'"`;]*?from\s*['"]([^'"]+)['"]|import\s*\(?\s*['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)/g)]
-    .map((m) => m[1] ?? m[2] ?? m[3]);
+  const specs = [
+    ...source.matchAll(
+      /(?:import|export)\s[^'"`;]*?from\s*['"]([^'"]+)['"]|import\s*\(?\s*['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)/g,
+    ),
+  ].map((m) => m[1] ?? m[2] ?? m[3]);
   const targets = [];
   for (const spec of specs) {
     if (spec.startsWith('.')) {
       const resolved = resolveRelative(tree, file, spec);
       if (resolved) targets.push(resolved);
     } else if (args.externals && !spec.startsWith('node:')) {
-      targets.push(`pkg:${spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0]}`);
+      targets.push(
+        `pkg:${spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0]}`,
+      );
     }
   }
   return targets;
@@ -122,7 +164,12 @@ function importsOf(ref, tree, file) {
 function resolveRelative(tree, from, spec) {
   const raw = normalize(join(dirname(from), spec));
   const stem = raw.replace(/\.(m?js|cjs|jsx)$/, '');
-  const candidates = [raw, ...['.ts', '.tsx', '.mts', '.js', '.jsx', '.mjs', '.vue', '.svelte', '.astro'].flatMap((ext) => [stem + ext, `${raw}/index${ext}`])];
+  const candidates = [
+    raw,
+    ...['.ts', '.tsx', '.mts', '.js', '.jsx', '.mjs', '.vue', '.svelte', '.astro'].flatMap(
+      (ext) => [stem + ext, `${raw}/index${ext}`],
+    ),
+  ];
   return candidates.find((c) => tree.has(c));
 }
 
@@ -130,9 +177,13 @@ function importersOf(ref, tree, file) {
   const name = file.replace(/^.*\//, '').replace(/\.[^.]+$/, '');
   let hits = [];
   try {
-    hits = git('grep', '-l', '-F', name, ref, '--').split('\n').map((l) => l.replace(`${ref}:`, ''));
+    hits = git('grep', '-l', '-F', name, ref, '--')
+      .split('\n')
+      .map((l) => l.replace(`${ref}:`, ''));
   } catch {}
-  return hits.filter((h) => codeFile.test(h) && h !== file && importsOf(ref, tree, h).includes(file));
+  return hits.filter(
+    (h) => codeFile.test(h) && h !== file && importsOf(ref, tree, h).includes(file),
+  );
 }
 
 function collapse(edges) {
@@ -164,7 +215,9 @@ function mermaid(edges, isChanged, changedEdges, kind, extraNodes = []) {
   const sorted = [...edges].sort();
   sorted.forEach((edge) => {
     const [from, to] = edge.split('\t');
-    lines.push(`  ${id(from)} ${changedEdges.has(edge) ? (kind === 'removed' ? '-.->' : '==>') : '-->'} ${id(to)}`);
+    lines.push(
+      `  ${id(from)} ${changedEdges.has(edge) ? (kind === 'removed' ? '-.->' : '==>') : '-->'} ${id(to)}`,
+    );
   });
   lines.push(`  classDef ${kind} fill:${color}22,stroke:${color},stroke-width:2px`);
   lines.push('  classDef external fill:#8881,stroke:#888,stroke-dasharray:3 3');

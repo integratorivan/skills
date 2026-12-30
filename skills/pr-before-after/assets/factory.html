@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="ru" data-pending>
+<meta charset="utf-8">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#fff;color:#111827;font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI","Inter",sans-serif;text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased}
+main{border:1px solid #d8dee4;border-radius:10px;padding:20px 24px;overflow-wrap:anywhere;background:#fff}
+.head{display:flex;align-items:baseline;justify-content:space-between;gap:16px;padding-bottom:14px;border-bottom:1px solid #e5e7eb}
+.head h1{margin:0;font-size:18px;font-weight:600;letter-spacing:-.018em;line-height:1.25;color:#111827}
+.head code{flex:none;font:12px/1 ui-monospace,"SF Mono",Menlo,monospace;color:#6b7280}
+.meta{display:flex;flex-wrap:wrap;gap:6px 18px;padding:10px 0;border-bottom:1px solid #e5e7eb;font-size:12.5px;color:#4b5563;font-variant-numeric:tabular-nums}
+.meta strong{font-weight:600;color:#111827}
+.meta .add{color:#1a7f37}
+.meta .del{color:#cf222e}
+.trail{display:flex;flex-wrap:wrap;align-items:center;gap:6px 5px;padding:12px 0 4px;font-size:11.5px;color:#374151;font-variant-numeric:tabular-nums}
+.step{display:inline-flex;align-items:center;gap:5px;padding:3px 7px;border:1px solid #d8dee4;border-radius:6px;background:#f8fafc;white-space:nowrap}
+.step .dot{width:7px;height:7px;border-radius:50%;background:#9ca3af;flex:none}
+.step.ok .dot{background:#1a7f37}
+.step.return .dot{background:#cf222e}
+.step strong{font-weight:600;color:#111827}
+.step span{color:#6b7280}
+.sep{color:#9ca3af;font-size:12px}
+.section{padding-top:14px;margin-top:12px;border-top:1px solid #e5e7eb}
+.section-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:8px}
+.section-head h2{margin:0;font-size:13px;font-weight:600;color:#111827}
+.section-head span{font-size:12px;color:#6b7280;font-variant-numeric:tabular-nums}
+.cases{border-top:1px solid #eaeef2}
+.case{display:grid;grid-template-columns:136px minmax(0,1fr);gap:12px;align-items:baseline;padding:8px 0;border-bottom:1px solid #eaeef2}
+.case:last-child{border-bottom:0;padding-bottom:0}
+.case-id{display:flex;align-items:baseline;gap:6px;min-width:0}
+.case-id .mark{color:#1a7f37;font-weight:700;font-size:13px;flex:none}
+.case-id code{font:11.5px/1.3 ui-monospace,"SF Mono",Menlo,monospace;color:#4b5563;word-break:break-word}
+.case-body p{margin:0;color:#1f2937}
+.case-body .prev{margin:0 0 3px;color:#82071e;font-size:12.5px}
+.case-body .prev span{font-weight:600;color:#cf222e}
+.advice{padding:9px 12px;border-left:2px solid #9ca3af;background:#f8fafc;margin-top:10px;font-size:13px;color:#1f2937}
+.advice strong{display:block;font-weight:600;color:#111827;margin-bottom:2px}
+.advice .sub{margin:3px 0 0;font-size:12px;color:#6b7280}
+.note{margin:8px 0 0;font-size:12px;color:#6b7280}
+.columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:14px}
+.col-head{display:flex;align-items:baseline;justify-content:space-between;padding-bottom:6px;margin-bottom:10px;border-bottom:1px solid #e5e7eb;font-size:12.5px;font-weight:600;color:#111827}
+.col-head code{font:11.5px ui-monospace,"SF Mono",Menlo,monospace;font-weight:400;color:#6b7280}
+.node{padding:9px 11px;border:1px solid #d8dee4;border-radius:6px;background:#fff}
+.node.changed{border-color:#1a7f37;background:#f6fef9}
+.node strong{display:block;font-size:13.5px;font-weight:600;color:#111827}
+.node p{margin:2px 0 0;font-size:13px;color:#374151}
+.node code{display:block;margin-top:5px;font:11px ui-monospace,"SF Mono",Menlo,monospace;color:#6b7280}
+.link{margin:4px 0 4px 14px;padding:2px 0 2px 10px;border-left:1.5px solid #9ca3af;font-size:12px;color:#4b5563}
+.gap{height:8px}
+.outcome{margin:10px 0 0;font-size:12.5px;color:#4b5563}
+.insights{display:grid;grid-template-columns:1fr 1fr;gap:16px;font-size:13px;color:#374151}
+.insights strong{display:block;color:#111827;margin-bottom:3px}
+</style>
+<body><main id="root"></main>
+<script type="application/json" id="pr-data">__PR_DATA__</script>
+<script>
+const data=JSON.parse(document.getElementById('pr-data').textContent)
+const {summary:s,stats,architecture:map,rounds,advice,sha,base,section}=data
+const safe=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+const meta=()=>{
+ const parts=[
+  'Файлов <strong>'+stats.count+'</strong>',
+  '<span class="add">+'+stats.added+'</span> / <span class="del">−'+stats.deleted+'</span>',
+  stats.implementation?'Реализация <strong>'+stats.implementation+'</strong>':'',
+  stats.tests?'Тесты <strong>'+stats.tests+'</strong>':'',
+  stats.generated?'Генерация <strong>'+stats.generated+'</strong>':'',
+ ].filter(Boolean)
+ return '<div class="meta">'+parts.map(p=>'<span>'+p+'</span>').join('')+'</div>'
+}
+function legacyColumn(nodes,after){
+ const ref=after?sha:base
+ const entries=nodes.map((item,i)=>{
+  const same=map.before.some(x=>x.owner===item.owner && x.role===item.role)
+  const block='<div class="node '+(after && !same?'changed':'')+'"><strong>'+safe(item.owner)+'</strong><p>'+safe(item.role)+'</p><code>'+safe(item.source)+':'+item.line+'</code></div>'
+  if(i===nodes.length-1)return block
+  return block+(item.via?'<div class="link">'+safe(item.via)+'</div>':'<div class="gap"></div>')
+ }).join('')
+ return '<div><div class="col-head"><span>'+(after?'Стало':'Было')+'</span><code>'+safe(ref.slice(0,8))+'</code></div>'+entries+'<p class="outcome">'+safe(after?s.after:s.before)+'</p></div>'
+}
+function legacyDiagram(){
+ return '<div class="head"><h1>'+safe(map.question)+'</h1><code>'+safe(base.slice(0,8))+'..'+safe(sha.slice(0,8))+'</code></div>'+
+  meta()+
+  '<div class="columns">'+legacyColumn(map.before,false)+legacyColumn(map.after,true)+'</div>'+
+  '<div class="section insights"><div><strong>Где живёт правило</strong>'+safe(map.cohesion)+'</div><div><strong>Связи модулей</strong>'+safe(map.coupling)+'</div></div>'
+}
+function processChart(){
+ const failures=rounds.flatMap(r=>r.failures)
+ const last=rounds.at(-1)
+ const title=failures.length?'Приёмка · доработка и повторная проверка':'Независимая приёмка · принято с первого прохода'
+ let html='<div class="head"><h1>'+safe(title)+'</h1><code>'+safe(base.slice(0,8))+'..'+safe(sha.slice(0,8))+'</code></div>'
+ html+=meta()
+ const steps=rounds.flatMap((r,i)=>[
+  ['', i===0?'Исполнение':'Доработка '+i, '+'+r.added+' / −'+r.deleted],
+  [r.failures.length?'return':'ok', 'Приёмка '+(i+1), r.failures.length?'возврат ('+r.failures.length+')':'принято'],
+ ])
+ html+='<div class="trail">'+steps.map(([cls,label,val])=>'<span class="step '+cls+'"><i class="dot"></i><strong>'+safe(label)+'</strong><span>'+safe(val)+'</span></span>').join('<span class="sep">→</span>')+'</div>'
+ if(rounds.some(r=>r.human))html+='<p class="note">После остановки человек разрешил проверить эту версию без новых правок.</p>'
+ html+='<div class="section"><div class="section-head"><h2>'+(failures.length?'Закрытые возвраты':'Проверенные сценарии')+'</h2><span>Пройдено '+last.total+' из '+last.total+'</span></div><div class="cases">'
+ html+=data.scenarios.map(c=>'<div class="case"><div class="case-id"><span class="mark">✓</span><code>'+safe(c.id)+'</code></div><div class="case-body">'+(c.issue?'<p class="prev"><span>Было:</span> '+safe(c.issue)+'</p>':'')+'<p>'+safe(c.text)+'</p></div></div>').join('')
+ html+='</div>'
+ if(data.extra)html+='<p class="note">Остальных пройденных сценариев: '+data.extra+'.</p>'
+ html+='</div>'
+ if(advice.length){
+  html+='<div class="section"><div class="section-head"><h2>Упроститель</h2><span>'+advice.length+'</span></div>'
+  for(const item of advice)html+='<div class="advice"><strong>'+safe(item.reason)+'</strong>'+safe(item.summary)+(item.action?'<p class="sub">'+safe(item.action)+'</p>':'')+'</div>'
+  html+='</div>'
+ }
+ if(data.retry)html+='<p class="note">'+safe(data.retry)+'</p>'
+ return html
+}
+document.getElementById('root').innerHTML=section==='code'?legacyDiagram():processChart()
+delete document.documentElement.dataset.pending
+</script></body></html>

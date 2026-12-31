@@ -4,7 +4,15 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync, copyFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { coverageData, pack, finalize, moduleMap, origin, verifyAnchors } from '../factory.mjs';
+import {
+  coverageData,
+  focusFiles,
+  pack,
+  finalize,
+  moduleMap,
+  origin,
+  verifyAnchors,
+} from '../factory.mjs';
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'compare-'));
@@ -241,4 +249,202 @@ test('separate Mermaid/Pele diagrams render via diagram.mjs, verify Git anchors 
     copyManifest.files.map((f) => f.name),
     ['20-factory.png'],
   );
+});
+
+test('focusFiles validates diff membership and publicText and renders review card list before media', (t) => {
+  const { dir, input } = fixture(t);
+  const { cwd, base, sha, summary } = input;
+  assert.deepEqual(focusFiles(cwd, base, sha, undefined), []);
+  assert.deepEqual(focusFiles(cwd, base, sha, []), []);
+  assert.throws(
+    () =>
+      focusFiles(cwd, base, sha, [
+        { path: 'view.mjs', note: '1' },
+        { path: 'a.mjs', note: '2' },
+        { path: 'b.mjs', note: '3' },
+        { path: 'c.mjs', note: '4' },
+        { path: 'd.mjs', note: '5' },
+      ]),
+    /1–4/,
+  );
+  assert.throws(
+    () => focusFiles(cwd, base, sha, [{ path: 'outside.mjs', note: 'файл вне diff' }]),
+    /вне diff/,
+  );
+  assert.throws(
+    () =>
+      focusFiles(cwd, base, sha, [
+        { path: 'view.mjs', note: 'первый' },
+        { path: 'view.mjs', note: 'дубль' },
+      ]),
+    /Повтор/,
+  );
+  assert.throws(
+    () => focusFiles(cwd, base, sha, [{ path: '/Users/demo/view.mjs', note: 'абсолютный путь' }]),
+    /непубличные/,
+  );
+  assert.throws(
+    () => focusFiles(cwd, base, sha, [{ path: 'view.mjs', note: 'секрет token=abc123' }]),
+    /непубличные/,
+  );
+  assert.throws(
+    () => focusFiles(cwd, base, sha, [{ path: 'view.mjs', note: '<details>скрыто</details>' }]),
+    /непубличные/,
+  );
+
+  const manifest = pack(dir, {
+    ...input,
+    rounds: [
+      {
+        ...input.rounds[0],
+        review: {
+          ...input.rounds[0].review,
+          cases: [
+            ...input.rounds[0].review.cases,
+            { id: 'HOLDOUT-1', observed: 'Скрытый сценарий прошёл.', state: 'PASS' },
+          ],
+        },
+      },
+    ],
+    summary: {
+      ...summary,
+      focusFiles: [{ path: 'view.mjs', note: 'проверка id перед инкрементом счётчика' }],
+    },
+  });
+  const factoryJson = JSON.parse(readFileSync(join(dir, 'factory.json'), 'utf8'));
+  assert.equal(
+    factoryJson.scenarios.some((s) => s.id.startsWith('HOLDOUT-')),
+    false,
+  );
+  assert.deepEqual(manifest.focusFiles, [
+    { path: 'view.mjs', note: 'проверка id перед инкрементом счётчика' },
+  ]);
+  const preview = readFileSync(join(dir, 'preview.md'), 'utf8');
+  assert.match(preview, /\*\*Куда смотреть глазами:\*\*/u);
+  assert.match(preview, /- `view\.mjs` — проверка id перед инкрементом счётчика/u);
+  assert.ok(preview.indexOf('Куда смотреть глазами') < preview.indexOf('10-code.png'));
+  assert.doesNotMatch(preview, /details|summary/iu);
+  assert.ok(preview.length < 750);
+
+  finalize(dir);
+  const finalBody = readFileSync(join(dir, 'body.md'), 'utf8');
+  assert.match(finalBody, /- `view\.mjs` — проверка id перед инкрементом счётчика/u);
+  assert.ok(finalBody.indexOf('Куда смотреть глазами') < finalBody.indexOf('10-code.png'));
+  assert.doesNotMatch(finalBody, /details|summary/iu);
+});
+
+test('revision with fresh checks renders compact delta table at the top before media and skips stale checks', (t) => {
+  const { dir, input } = fixture(t);
+  const shortSha = input.sha.slice(0, 8);
+  const rounds = [
+    {
+      ...input.rounds[0],
+      review: {
+        verdict: 'ACCEPT',
+        cases: [
+          ...input.rounds[0].review.cases,
+          {
+            id: 'PR-111111111111',
+            observed: 'Пустой id отклонён, счётчик остался 0.',
+            state: 'PASS',
+          },
+        ],
+      },
+    },
+  ];
+  const revision = {
+    previous: 'run-prev',
+    url: 'https://gitlab.com/fixture/readonly/-/merge_requests/7',
+    branch: input.branch,
+    head: input.base,
+    initialBase: input.base,
+    catalog: [],
+    replays: [],
+    checks: [
+      {
+        id: 'PR-000000000000',
+        revision: '2026-12-29T10:00:00Z',
+        kind: 'bug',
+        detail: 'Старое закрытое замечание',
+        check: 'Не должно попасть в delta-таблицу',
+        fresh: false,
+      },
+      {
+        id: 'PR-111111111111',
+        revision: '2026-12-30T10:00:00Z',
+        kind: 'bug',
+        detail: 'Пустой id | считался валидным',
+        check: 'Пустой id не увеличивает счётчик',
+        fresh: true,
+      },
+      {
+        id: 'PR-222222222222',
+        revision: '2026-12-30T10:05:00Z',
+        kind: 'preference',
+        detail: 'Упростить ветвление в shown',
+        check: 'Одна проверка Boolean(id)',
+        fresh: true,
+      },
+    ],
+  };
+
+  assert.throws(
+    () =>
+      pack(join(dir, 'bad'), {
+        ...input,
+        rounds,
+        revision: {
+          ...revision,
+          checks: [{ ...revision.checks[1], detail: 'утечка /Users/demo/file' }],
+        },
+      }),
+    /непубличные/,
+  );
+
+  const manifest = pack(dir, {
+    ...input,
+    rounds,
+    revision,
+    summary: {
+      ...input.summary,
+      focusFiles: [{ path: 'view.mjs', note: 'фикс валидации id' }],
+    },
+  });
+  assert.equal(manifest.delta.length, 2);
+
+  const preview = readFileSync(join(dir, 'preview.md'), 'utf8');
+  assert.match(preview, /\| Замечание \| Коммит \| Проверка \|/u);
+  assert.match(
+    preview,
+    new RegExp(
+      `\\| Пустой id / считался валидным \\| \`${shortSha}\` \\| Пустой id отклонён, счётчик остался 0\\. \\|`,
+      'u',
+    ),
+  );
+  assert.match(
+    preview,
+    new RegExp(
+      `\\| Упростить ветвление в shown \\| \`${shortSha}\` \\| Одна проверка Boolean\\(id\\) \\|`,
+      'u',
+    ),
+  );
+  assert.doesNotMatch(preview, /Старое закрытое замечание/u);
+  assert.ok(preview.indexOf('| Замечание | Коммит | Проверка |') < preview.indexOf('Куда смотреть глазами'));
+  assert.ok(preview.indexOf('Куда смотреть глазами') < preview.indexOf('10-code.png'));
+  assert.doesNotMatch(preview, /details|summary/iu);
+
+  finalize(dir);
+  const finalBody = readFileSync(join(dir, 'body.md'), 'utf8');
+  assert.match(finalBody, /\| Замечание \| Коммит \| Проверка \|/u);
+  assert.ok(finalBody.indexOf('| Замечание | Коммит | Проверка |') < finalBody.indexOf('10-code.png'));
+  assert.doesNotMatch(finalBody, /details|summary/iu);
+
+  // Stale-only revision should not render a delta table
+  const staleDir = join(dir, 'stale-only');
+  const staleManifest = pack(staleDir, {
+    ...input,
+    revision: { ...revision, checks: [revision.checks[0]] },
+  });
+  assert.equal(staleManifest.delta, undefined);
+  assert.doesNotMatch(readFileSync(join(staleDir, 'preview.md'), 'utf8'), /\| Замечание \|/u);
 });

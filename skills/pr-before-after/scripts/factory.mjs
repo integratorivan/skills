@@ -40,6 +40,7 @@ const publicText = (value, n = 240) => {
   return text.length <= n ? text : text.slice(0, n - 1).replace(/\s+\S*$/u, '') + '…';
 };
 const markdown = (text) => publicText(text).replace(/[<>\[\]*`]/gu, '');
+const tableCell = (value, n = 140) => markdown(publicText(value, n)).replace(/\|/gu, '/');
 const exclude = (path) =>
   /(?:^|\/)(?:docs\/pr|node_modules|__tests__|tests?)\/|\.(?:test|spec|e2e)\.[^/]+$/u.test(path);
 const generated = (path) =>
@@ -82,6 +83,51 @@ function required(text, n, label) {
   if (typeof text !== 'string' || !text.trim() || text.trim().length > n)
     throw Error('Проверь ' + label + ' · 1–' + n + ' символов');
   return publicText(text, n);
+}
+
+export function focusFiles(cwd, base, sha, items) {
+  if (items === undefined || (Array.isArray(items) && !items.length)) return [];
+  if (!Array.isArray(items) || items.length > 4)
+    throw Error('Нужны 1–4 файла в focusFiles');
+  const touched = new Set(
+    git(cwd, 'diff', '--name-only', '-z', '--no-renames', base, sha, '--')
+      .split('\0')
+      .filter(Boolean),
+  );
+  const seen = new Set();
+  return items.map((item, i) => {
+    const rawPath = item?.path;
+    if (typeof rawPath !== 'string' || !rawPath.trim())
+      throw Error('Проверь путь файла focusFiles #' + (i + 1));
+    const path = publicText(rawPath, 160);
+    if (
+      !/^[^/\n\r:\0`\\]+(?:\/[^/\n\r:\0`\\]+)*$/u.test(path) ||
+      path.split('/').some((seg) => seg === '..' || seg === '.')
+    )
+      throw Error('Некорректный путь в focusFiles: ' + path);
+    if (!touched.has(path)) throw Error('Файл вне diff в focusFiles: ' + path);
+    if (seen.has(path)) throw Error('Повтор файла в focusFiles: ' + path);
+    seen.add(path);
+    const note = markdown(required(item?.note, 160, 'пояснение focusFiles'));
+    return { path, note };
+  });
+}
+
+function revisionDelta(data) {
+  const fresh = Array.isArray(data.revision?.checks)
+    ? data.revision.checks.filter((c) => c?.fresh)
+    : [];
+  if (!fresh.length) return [];
+  const cases = data.rounds?.at(-1)?.review?.cases ?? [];
+  return fresh.map((c) => {
+    const matched = cases.find((x) => x.id === c.id && x.state === 'PASS');
+    const commit = (shaPattern.test(c.sha ?? '') ? c.sha : data.sha).slice(0, 8);
+    return {
+      finding: tableCell(c.detail || c.finding || c.id, 140),
+      commit,
+      check: tableCell(matched?.observed?.trim() || c.check || 'PASS', 140),
+    };
+  });
 }
 
 export function moduleMap(cwd, base, sha, architecture) {
@@ -250,25 +296,28 @@ function figures(data) {
   )
     throw Error('Для пакета нужна принятая версия');
   const facts = changes(cwd, base, sha);
+  const publicCases = (r) => r.review.cases.filter((c) => !/^HOLDOUT-/u.test(c.id));
   const frames = rounds.map((r) => {
     const { added, deleted } = r.sha === sha ? facts.stats : changes(cwd, base, r.sha).stats;
+    const visible = publicCases(r);
     return {
       added,
       deleted,
       human: Boolean(r.human),
-      total: r.review.cases.length,
-      failures: r.review.cases.filter((c) => c.state === 'FAIL').map((c) => c.id),
+      total: visible.length,
+      failures: visible.filter((c) => c.state === 'FAIL').map((c) => c.id),
     };
   });
   const final = rounds.at(-1).review;
+  const finalVisible = publicCases(rounds.at(-1));
   const ids = new Set(frames.flatMap((r) => r.failures));
-  if ([...ids].some((id) => !final.cases.some((c) => c.id === id && c.state === 'PASS')))
+  if ([...ids].some((id) => !finalVisible.some((c) => c.id === id && c.state === 'PASS')))
     throw Error('Выполнены не все возвраты');
-  const followed = final.cases.filter((c) => ids.has(c.id));
-  const selected = ids.size ? followed : final.cases;
+  const followed = finalVisible.filter((c) => ids.has(c.id));
+  const selected = ids.size ? followed : finalVisible;
   const scenarios = selected.map((c) => {
     const failure = rounds
-      .flatMap((r) => r.review.cases)
+      .flatMap(publicCases)
       .find((x) => x.id === c.id && x.state === 'FAIL');
     return {
       id: publicText(c.id, 64),
@@ -296,6 +345,8 @@ function figures(data) {
   const notes = [];
   if (summary.cohesion?.trim()) notes.push('**Где живёт правило:** ' + markdown(required(summary.cohesion, 220, 'ответственность')));
   if (summary.coupling?.trim()) notes.push('**Связи:** ' + markdown(required(summary.coupling, 220, 'связь и цена')));
+  const focus = focusFiles(cwd, base, sha, summary.focusFiles);
+  const delta = revisionDelta(data);
   const useDiagrams = Array.isArray(data.diagrams);
   const architecture = useDiagrams ? null : moduleMap(cwd, base, sha, summary.architecture);
   return {
@@ -303,6 +354,8 @@ function figures(data) {
     base,
     architecture,
     notes,
+    focusFiles: focus,
+    delta,
     ...facts,
     summary: brief,
     rounds: frames,
@@ -454,6 +507,8 @@ export function pack(dir, data) {
     files,
     title: markdown(fig.summary.heading),
     lead: markdown(fig.summary.after),
+    ...(fig.focusFiles.length && { focusFiles: fig.focusFiles }),
+    ...(fig.delta.length && { delta: fig.delta }),
     notes: fig.notes,
     risk: markdown(fig.summary.risk),
     checked: outcomes.length
@@ -469,9 +524,26 @@ function body(m, prefix) {
   const media = m.files.map(
     (f) => '![' + f.alt + '](' + prefix + (prefix ? m.folder + '/' : '') + f.name + ')',
   );
-  return (
-    [m.lead, ...media, ...(m.notes ?? []), '**' + m.checked + '**. ' + m.risk].join('\n\n') + '\n'
-  );
+  const blocks = [m.lead];
+  if (m.delta?.length) {
+    blocks.push(
+      [
+        '| Замечание | Коммит | Проверка |',
+        '| --- | --- | --- |',
+        ...m.delta.map((d) => '| ' + d.finding + ' | `' + d.commit + '` | ' + d.check + ' |'),
+      ].join('\n'),
+    );
+  }
+  if (m.focusFiles?.length) {
+    blocks.push(
+      [
+        '**Куда смотреть глазами:**',
+        ...m.focusFiles.map((f) => '- `' + f.path + '` — ' + f.note),
+      ].join('\n'),
+    );
+  }
+  blocks.push(...media, ...(m.notes ?? []), '**' + m.checked + '**. ' + m.risk);
+  return blocks.join('\n\n') + '\n';
 }
 
 export function origin(cwd) {
